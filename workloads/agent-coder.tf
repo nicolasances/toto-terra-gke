@@ -5,7 +5,9 @@
 #
 # Separate namespaces from the services (agents-dev / agents-prod), mapped to the same
 # toto projects as dev / prod (which hold the secrets, the agents-data bucket and the image).
-# Pub/Sub lives in the GKE project, not in the toto projects.
+# The task queue (topic agentcodertasks, subscription agentcodertasks-sub) lives in the toto
+# project, with its IAM, and is managed in toto-terra. Message contract: {"taskId": "<id>"};
+# task.json stays in gs://<toto project>-agents-data/coder/<taskId>/task.json
 # ---------------------------------------------------------------
 locals {
     agent_environments = {
@@ -68,59 +70,10 @@ resource "kubernetes_service_account_v1" "agent-coder-ksa" {
 }
 
 # ---------------------------------------------------------------
-# 2. Pub/Sub (in the GKE project)
-#    Message contract: {"taskId": "<id>"}. task.json stays in
-#    gs://<toto project>-agents-data/coder/<taskId>/task.json
-# ---------------------------------------------------------------
-resource "google_pubsub_topic" "agent-coder-tasks" {
-    for_each = local.agent_environments
-
-    name = format("agent-coder-tasks-%s", each.key)
-}
-
-resource "google_pubsub_topic" "agent-coder-dlq" {
-    for_each = local.agent_environments
-
-    name = format("agent-coder-tasks-%s-dlq", each.key)
-}
-
-# Keeps the dead-lettered messages (7 days, the default) so they can be inspected or replayed
-resource "google_pubsub_subscription" "agent-coder-dlq-sub" {
-    for_each = local.agent_environments
-
-    name = format("agent-coder-tasks-%s-dlq-sub", each.key)
-    topic = google_pubsub_topic.agent-coder-dlq[each.key].id
-}
-
-resource "google_pubsub_subscription" "agent-coder-sub" {
-    for_each = local.agent_environments
-
-    name = format("agent-coder-tasks-%s-sub", each.key)
-    topic = google_pubsub_topic.agent-coder-tasks[each.key].id
-
-    enable_exactly_once_delivery = true
-    # The runner extends the lease every ~5 minutes
-    ack_deadline_seconds = 600
-    message_retention_duration = "604800s"
-
-    dead_letter_policy {
-        dead_letter_topic = google_pubsub_topic.agent-coder-dlq[each.key].id
-        # 5 is the minimum Pub/Sub accepts (the issue asked for 3)
-        max_delivery_attempts = 5
-    }
-}
-
-# The Pub/Sub IAM grants are made BY HAND, not here: the Terraform VM can't read or set IAM
-# policies on topics and subscriptions (403 pubsub.topics.getIamPolicy). See "Agents" in
-# docs/operations.md. Per environment:
-#   - Pub/Sub service agent: publisher on the DLQ topic, subscriber on the source subscription
-#   - principal ns/agents-<env>/sa/agent-coder: subscriber on its own subscription only
-
-# ---------------------------------------------------------------
-# 3. KEDA: authentication and ScaledJob
+# 2. KEDA: authentication and ScaledJob
 # ---------------------------------------------------------------
 # GCP pod identity: KEDA's operator reads the backlog from Cloud Monitoring with its own
-# Workload Identity (roles/monitoring.viewer, granted in platform/)
+# Workload Identity (roles/monitoring.viewer on each toto project, granted in toto-terra)
 resource "kubernetes_manifest" "agent-coder-trigger-auth" {
     for_each = local.agent_environments
 
@@ -190,8 +143,8 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
                         name = "agent-coder-gcp"
                     }
                     metadata = {
-                        projectID = var.gcp_pid
-                        subscriptionName = google_pubsub_subscription.agent-coder-sub[each.key].name
+                        projectID = each.value.toto_project
+                        subscriptionName = "agentcodertasks-sub"
                         mode = "SubscriptionSize"
                         # One job per message
                         value = "1"
@@ -199,7 +152,7 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
                 },
             ]
             jobTargetRef = {
-                # Retries come from Pub/Sub redelivery (and the DLQ), not from Kubernetes
+                # Retries come from Pub/Sub redelivery (with backoff), not from Kubernetes
                 backoffLimit = 0
                 # Hard backstop (3h15m), above the runner's own 3h timeout
                 activeDeadlineSeconds = 11700
@@ -221,8 +174,8 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
                                 image = local.agent_coder_image[each.key]
                                 env = [
                                     { name = "GCP_PID", value = each.value.toto_project },
-                                    { name = "PUBSUB_PROJECT_ID", value = var.gcp_pid },
-                                    { name = "PUBSUB_SUBSCRIPTION", value = google_pubsub_subscription.agent-coder-sub[each.key].name },
+                                    # The runner reads the subscription's project from GCP_PID
+                                    { name = "PUBSUB_SUBSCRIPTION", value = "agentcodertasks-sub" },
                                     { name = "TASK_TIMEOUT_SECONDS", value = "10800" },
                                 ]
                                 resources = {
@@ -256,7 +209,7 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
 }
 
 # ---------------------------------------------------------------
-# 4. CI deployer: lets toto-cicd@<env project> roll out a new image
+# 3. CI deployer: lets toto-cicd@<env project> roll out a new image
 #    (patch of the ScaledJob) in its own agents namespace only
 # ---------------------------------------------------------------
 resource "kubernetes_role_v1" "agents-ci-deployer" {

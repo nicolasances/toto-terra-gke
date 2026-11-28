@@ -37,7 +37,7 @@ resource "helm_release" "keda" {
 # Cloud Monitoring, as the keda-operator service account of the chart:
 # principal://.../subject/ns/keda/sa/keda-operator
 #
-# The role roles/monitoring.viewer on the GKE project is granted BY HAND, not here:
-# the Terraform VM has no IAM admin rights (403 "Policy update access denied").
-# See "platform/" in docs/operations.md.
+# The queues live in the toto projects, so roles/monitoring.viewer is granted to this
+# principal on each toto project, in toto-terra (not here: the Terraform VM has no
+# IAM admin rights).
 # ---------------------------------------------------------------
