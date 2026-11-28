@@ -112,27 +112,12 @@ kubectl patch scaledjob agent-coder -n agents-dev --type=json \
 
 Only `agents-dev` is deployed by CI for now.
 
-**Pub/Sub grants (manual, once per environment, after applying `workloads/`).** The Terraform VM can't read or set IAM policies on topics and subscriptions, so these are made by hand. Without them, dead-lettering doesn't work and the pods can't pull. Run for `dev` and for `prod`:
+**The queue** (topic `agentcodertasks`, subscription `agentcodertasks-sub`) and its IAM are in `toto-terra`, in each toto project: nothing to grant by hand here. Apply `toto-terra` before `workloads/`, or the KEDA trigger points to a subscription that doesn't exist.
+
+**Publish a test message** (with your own account):
 
 ```bash
-GKE=<gke-project>; NUM=<gke-project-number>; ENV=dev
-
-# Dead-lettering: the Pub/Sub service agent publishes to the DLQ and acks on the source subscription
-gcloud pubsub topics add-iam-policy-binding agent-coder-tasks-$ENV-dlq --project $GKE \
-  --member="serviceAccount:service-$NUM@gcp-sa-pubsub.iam.gserviceaccount.com" --role="roles/pubsub.publisher"
-gcloud pubsub subscriptions add-iam-policy-binding agent-coder-tasks-$ENV-sub --project $GKE \
-  --member="serviceAccount:service-$NUM@gcp-sa-pubsub.iam.gserviceaccount.com" --role="roles/pubsub.subscriber"
-
-# The runner: subscriber on its own subscription only
-gcloud pubsub subscriptions add-iam-policy-binding agent-coder-tasks-$ENV-sub --project $GKE \
-  --member="principal://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/$GKE.svc.id.goog/subject/ns/agents-$ENV/sa/agent-coder" \
-  --role="roles/pubsub.subscriber"
-```
-
-**Publish a test message** (there are no publisher grants for pods: use your own account):
-
-```bash
-gcloud pubsub topics publish agent-coder-tasks-dev --project <gke-project> --message '{"taskId":"<id>"}'
+gcloud pubsub topics publish agentcodertasks --project <dev-project> --message '{"taskId":"<id>"}'
 ```
 
 `gs://<dev-project>-agents-data/coder/<id>/task.json` must exist. Then watch it run:
@@ -142,13 +127,11 @@ kubectl get scaledjob,jobs,pods -n agents-dev
 kubectl logs -n agents-dev job/<job-name>
 ```
 
-**Dead-lettered messages** (5 failed deliveries) are kept in the subscription `agent-coder-tasks-<env>-dlq-sub`:
+**No dead-letter topic.** A message that keeps failing is redelivered (backoff 60s to 600s) until its 1-day retention expires. To drop it sooner, purge the subscription by hand:
 
 ```bash
-gcloud pubsub subscriptions pull agent-coder-tasks-dev-dlq-sub --project <gke-project> --limit 10      # inspect (no ack: they stay)
+gcloud pubsub subscriptions seek agentcodertasks-sub --project <dev-project> --time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ```
-
-To replay one, publish its payload again on `agent-coder-tasks-<env>`.
 
 ## Add a new service
 
@@ -191,7 +174,7 @@ kubectl port-forward -n dev svc/tome-ms-language 8080:80
 | CI: 403 `container.clusters.get` when fetching credentials | Manual `roles/container.clusterViewer` grant missing for that `toto-cicd` SA (see first setup) |
 | `terraform apply` changes a Deployment's image | It shouldn't: the image is in `ignore_changes`. Check that the Deployment's `lifecycle` block still lists `container[0].image` |
 | `workloads/` plan: `no matches for kind "ScaledJob"` | KEDA CRDs missing: apply `platform/` first |
-| Pod can't pull (403 on the subscription), or failed messages never reach the DLQ | The manual Pub/Sub grants are missing (see "Agents") |
+| Pod can't pull (403 on the subscription) | The subscriber grant for `agents-<env>/agent-coder` on `agentcodertasks-sub` is missing in `toto-terra` |
 | Messages pile up, no Job starts | Check `kubectl describe scaledjob agent-coder -n agents-<env>` and the `keda-operator` logs: usually the manual `roles/monitoring.viewer` grant to `keda/keda-operator` is missing, or the Cloud Monitoring API is not enabled |
 | `terraform apply` changes the ScaledJob's image | It shouldn't: the image is read back from the cluster (`data.kubernetes_resources.agent-coder-scaledjob-live`). A diff on `manifest` only (same `object`) after a CI deploy is expected and harmless |
 | `workloads/` apply: `field manager conflict` on the ScaledJob | `field_manager.force_conflicts` must stay `true` in `workloads/agent-coder.tf`: CI (`kubectl-patch`) and KEDA own some of its fields |

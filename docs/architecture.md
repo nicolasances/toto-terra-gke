@@ -68,16 +68,16 @@ Agents (today `agent-coder`: one GitHub issue in, one PR out, then exit) are bat
 |---|---|---|
 | KEDA (Helm chart, pinned) in namespace `keda` | `platform/` | Separate Terraform root, applied before `workloads/`: the KEDA CRDs must exist when `workloads/` is planned |
 | `roles/monitoring.viewer` on `<gke-project>` for `keda/keda-operator` | manual grant | The Pub/Sub scaler reads the backlog from Cloud Monitoring |
-| Topic `agent-coder-tasks-<env>`, pull subscription `...-sub`, DLQ topic `...-dlq` + subscription `...-dlq-sub` | `workloads/`, in `<gke-project>` | Exactly-once delivery, ack deadline 600s, 7 days retention, dead-letter after 5 delivery attempts (the minimum Pub/Sub allows) |
-| ServiceAccount `agent-coder` in `agents-<env>` | `workloads/` | Subscriber on its own subscription only (manual grant); grants in the toto projects are in `toto-terra` |
+| Topic `agentcodertasks`, pull subscription `agentcodertasks-sub` | `toto-terra`, in `<dev-project>` / `<prod-project>` | Exactly-once delivery, ack deadline 600s, 1 day retention, exponential retry backoff (60s to 600s), no dead-letter topic. IAM (subscriber, publisher) is in `toto-terra` too |
+| ServiceAccount `agent-coder` in `agents-<env>` | `workloads/` | Its grants (subscriber on `agentcodertasks-sub`, secrets, bucket) are in `toto-terra` |
 | TriggerAuthentication + ScaledJob `agent-coder` | `workloads/` | `gcp-pubsub` trigger, one pod per message |
 | Role + RoleBinding `ci-deployer` | `workloads/` | `get`/`patch` on `scaledjobs`, read on `jobs`/`pods`, for `toto-cicd@<env project>` |
 
-`agents-dev` maps to `<dev-project>` and `agents-prod` to `<prod-project>`, like `dev` and `prod`. Pub/Sub lives in `<gke-project>`, not in the toto projects.
+`agents-dev` maps to `<dev-project>` and `agents-prod` to `<prod-project>`, like `dev` and `prod`. The queue lives in the toto project of the environment, like every other Toto topic: the KEDA trigger and the runner (`GCP_PID`) read it there.
 
-**Flow.** A message `{"taskId": "<id>"}` is published on `agent-coder-tasks-<env>`. KEDA polls the backlog every 30 s and creates one Job per message, up to `agent_coder_max_replicas` at once (default 10). Each pod pulls one message, extends its lease while it works, acks or nacks, and exits. `task.json` stays in `gs://<toto project>-agents-data/coder/<taskId>/task.json`; only the id travels on the queue.
+**Flow.** A message `{"taskId": "<id>"}` is published on `agentcodertasks` in the toto project (by `ape-tasks`). KEDA polls the backlog every 30 s and creates one Job per message, up to `agent_coder_max_replicas` at once (default 10). Each pod pulls one message, extends its lease while it works, acks or nacks, and exits. `task.json` stays in `gs://<toto project>-agents-data/coder/<taskId>/task.json`; only the id travels on the queue.
 
-**Retries** come from Pub/Sub, not Kubernetes (`backoffLimit: 0`): a nacked or expired message is redelivered, and after 5 attempts it goes to the DLQ subscription, where it is kept for inspection or replay. `activeDeadlineSeconds` (3h15m) is a hard backstop above the runner's own 3h timeout, and the pods are annotated `safe-to-evict: "false"` so autoscaling doesn't kill a run.
+**Retries** come from Pub/Sub, not Kubernetes (`backoffLimit: 0`): a nacked or expired message is redelivered with exponential backoff until it is acked or its 1-day retention expires. There is no dead-letter topic for now. `activeDeadlineSeconds` (3h15m) is a hard backstop above the runner's own 3h timeout, and the pods are annotated `safe-to-evict: "false"` so autoscaling doesn't kill a run.
 
 **Scaling strategy.** `default`: it subtracts the running jobs from the backlog. The Pub/Sub backlog includes messages that are leased but not acked yet, so without that, every poll would start new jobs for messages already being worked on.
 
