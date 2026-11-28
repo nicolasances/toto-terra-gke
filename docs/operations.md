@@ -49,10 +49,12 @@ gcloud projects add-iam-policy-binding <gke-project> \
 cd platform && terraform init && terraform apply
 ```
 
-This is a separate root because `workloads/` uses KEDA custom resources (`ScaledJob`, `TriggerAuthentication`) through `kubernetes_manifest`, which needs their CRDs to exist at **plan** time. On a fresh cluster, a single apply that installs KEDA and plans a `ScaledJob` fails. Always apply `platform/` before `workloads/`. The VM has no IAM admin rights, so after the apply, grant by hand the role the Pub/Sub scaler needs to read the backlog from Cloud Monitoring (once):
+This is a separate root because `workloads/` uses KEDA custom resources (`ScaledJob`, `TriggerAuthentication`) through `kubernetes_manifest`, which needs their CRDs to exist at **plan** time. On a fresh cluster, a single apply that installs KEDA and plans a `ScaledJob` fails. Always apply `platform/` before `workloads/`. The Pub/Sub scaler reads the backlog from Cloud Monitoring as `keda/keda-operator`: its `roles/monitoring.viewer` on each toto project is granted in `toto-terra`, nothing to grant by hand here.
+
+If you set up the cluster before the queue moved to the toto projects, the old manual grant on `<gke-project>` is no longer needed and can be removed:
 
 ```bash
-gcloud projects add-iam-policy-binding <gke-project> \
+gcloud projects remove-iam-policy-binding <gke-project> \
   --member="principal://iam.googleapis.com/projects/<gke-project-number>/locations/global/workloadIdentityPools/<gke-project>.svc.id.goog/subject/ns/keda/sa/keda-operator" \
   --role="roles/monitoring.viewer" --condition=None
 ```
@@ -175,7 +177,7 @@ kubectl port-forward -n dev svc/tome-ms-language 8080:80
 | `terraform apply` changes a Deployment's image | It shouldn't: the image is in `ignore_changes`. Check that the Deployment's `lifecycle` block still lists `container[0].image` |
 | `workloads/` plan: `no matches for kind "ScaledJob"` | KEDA CRDs missing: apply `platform/` first |
 | Pod can't pull (403 on the subscription) | The subscriber grant for `agents-<env>/agent-coder` on `agentcodertasks-sub` is missing in `toto-terra` |
-| Messages pile up, no Job starts | Check `kubectl describe scaledjob agent-coder -n agents-<env>` and the `keda-operator` logs: usually the manual `roles/monitoring.viewer` grant to `keda/keda-operator` is missing, or the Cloud Monitoring API is not enabled |
+| Messages pile up, no Job starts | Check `kubectl describe scaledjob agent-coder -n agents-<env>` and the `keda-operator` logs: usually the `roles/monitoring.viewer` grant to `keda/keda-operator` on the toto project is missing (`toto-terra`), or the Cloud Monitoring API is not enabled |
 | `terraform apply` changes the ScaledJob's image | It shouldn't: the image is read back from the cluster (`data.kubernetes_resources.agent-coder-scaledjob-live`). A diff on `manifest` only (same `object`) after a CI deploy is expected and harmless |
 | `workloads/` apply: `field manager conflict` on the ScaledJob | `field_manager.force_conflicts` must stay `true` in `workloads/agent-coder.tf`: CI (`kubectl-patch`) and KEDA own some of its fields |
 | 502 / no healthy upstream from the Gateway | Health check failing: check the HealthCheckPolicy and that `/health` answers on the container port |

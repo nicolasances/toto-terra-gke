@@ -67,7 +67,7 @@ Agents (today `agent-coder`: one GitHub issue in, one PR out, then exit) are bat
 | Object | Where | Notes |
 |---|---|---|
 | KEDA (Helm chart, pinned) in namespace `keda` | `platform/` | Separate Terraform root, applied before `workloads/`: the KEDA CRDs must exist when `workloads/` is planned |
-| `roles/monitoring.viewer` on `<gke-project>` for `keda/keda-operator` | manual grant | The Pub/Sub scaler reads the backlog from Cloud Monitoring |
+| `roles/monitoring.viewer` on `<dev-project>` / `<prod-project>` for `keda/keda-operator` | `toto-terra` | The Pub/Sub scaler reads the backlog from Cloud Monitoring, in the project of the queue |
 | Topic `agentcodertasks`, pull subscription `agentcodertasks-sub` | `toto-terra`, in `<dev-project>` / `<prod-project>` | Exactly-once delivery, ack deadline 600s, 1 day retention, exponential retry backoff (60s to 600s), no dead-letter topic. IAM (subscriber, publisher) is in `toto-terra` too |
 | ServiceAccount `agent-coder` in `agents-<env>` | `workloads/` | Its grants (subscriber on `agentcodertasks-sub`, secrets, bucket) are in `toto-terra` |
 | TriggerAuthentication + ScaledJob `agent-coder` | `workloads/` | `gcp-pubsub` trigger, one pod per message |
