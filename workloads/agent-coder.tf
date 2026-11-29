@@ -143,8 +143,9 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
                         name = "agent-coder-gcp"
                     }
                     metadata = {
-                        projectID = each.value.toto_project
-                        subscriptionName = "agentcodertasks-sub"
+                        # KEDA's gcp-pubsub scaler has no projectID field: the project must be in the
+                        # subscription name, otherwise it defaults to the GKE project.
+                        subscriptionName = "projects/${each.value.toto_project}/subscriptions/agentcodertasks-sub"
                         mode = "SubscriptionSize"
                         # One job per message
                         value = "1"
