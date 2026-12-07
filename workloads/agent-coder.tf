@@ -178,6 +178,8 @@ resource "kubernetes_manifest" "agent-coder-scaledjob" {
                                     # The runner reads the subscription's project from GCP_PID
                                     { name = "PUBSUB_SUBSCRIPTION", value = "agentcodertasks-sub" },
                                     { name = "TASK_TIMEOUT_SECONDS", value = "10800" },
+                                    # ape-tasks, through the same public hostname as its HTTPRoute (see ape-tasks.tf §5)
+                                    { name = "APE_TASKS_API_URL", value = format("https://%s/apetasks", data.terraform_remote_state.cluster.outputs.env_hostnames[each.key]) },
                                 ]
                                 resources = {
                                     requests = {
