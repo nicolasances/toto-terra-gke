@@ -233,3 +233,29 @@ resource "kubernetes_manifest" "ape-tasks-healthcheck" {
         }
     }
 }
+
+# The load balancer cuts backend responses after 30s by default, which would drop every SSE
+# connection (GET /tasks/:id/stream). Raise it to 1h: the client reconnects with Last-Event-ID.
+# Applies to all ape-tasks routes.
+resource "kubernetes_manifest" "ape-tasks-backend-policy" {
+    for_each = local.environments
+
+    manifest = {
+        apiVersion = "networking.gke.io/v1"
+        kind = "GCPBackendPolicy"
+        metadata = {
+            name = "ape-tasks"
+            namespace = kubernetes_namespace_v1.env-namespace[each.key].metadata[0].name
+        }
+        spec = {
+            default = {
+                timeoutSec = 3600
+            }
+            targetRef = {
+                group = ""
+                kind = "Service"
+                name = kubernetes_service_v1.ape-tasks-service[each.key].metadata[0].name
+            }
+        }
+    }
+}
