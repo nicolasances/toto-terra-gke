@@ -8,8 +8,10 @@
 #    Created in toto-terra (secret "ape-tasks-redis-password" in each environment project).
 #    ape-tasks reads it from Secret Manager itself; this copy is only for Valkey's requirepass.
 #    NOTE: the value ends up in this repo's Terraform state, as it already is in toto-terra's.
+#    Uses the _access data source: it only needs secretmanager.versions.access (roles/secretmanager.secretAccessor,
+#    granted on this secret in toto-terra). google_secret_manager_secret_version also needs versions.get.
 # ---------------------------------------------------------------
-data "google_secret_manager_secret_version" "valkey-password" {
+data "google_secret_manager_secret_version_access" "valkey-password" {
     for_each = local.environments
 
     project = each.value
@@ -25,7 +27,7 @@ resource "kubernetes_secret_v1" "valkey-password" {
         namespace = kubernetes_namespace_v1.env-namespace[each.key].metadata[0].name
     }
     data = {
-        password = data.google_secret_manager_secret_version.valkey-password[each.key].secret_data
+        password = data.google_secret_manager_secret_version_access.valkey-password[each.key].secret_data
     }
 }
 
