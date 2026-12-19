@@ -83,9 +83,28 @@ Agents (today `agent-coder`: one GitHub issue in, one PR out, then exit) are bat
 
 **Who owns what.** As for the services: Terraform owns the shape of the ScaledJob, **CI owns the image** (it patches the ScaledJob). `lifecycle.ignore_changes` doesn't work for that on a `kubernetes_manifest` (the provider still sends the whole manifest), so Terraform reads the live image back from the cluster (`data.kubernetes_resources`) and sends it unchanged, with `force_conflicts` to take field ownership back from CI (`kubectl-patch`) and KEDA. `var.agent_coder_image_tag` is only used when the ScaledJob doesn't exist yet. Only `agents-dev` is deployed by CI for now: the prod namespace and infrastructure are prepared, but nothing releases to it yet.
 
+## 4c. Valkey: live agent event stream (`workloads/valkey.tf`)
+
+`ape-tasks` buffers the live events of the agents (reasoning, tool calls, results) in Redis Streams, one per task (`task:{taskId}:events`), and serves them to the dashboard over SSE. The store is a Valkey (BSD fork of Redis) per environment namespace (`dev`, `prod`).
+
+| Object | Notes |
+|---|---|
+| StatefulSet `valkey` (1 replica) | Pinned `valkey/valkey` image (`var.valkey_image_tag`). 512Mi memory (request = limit), 100m CPU request |
+| PVC `data` (1Gi, `standard-rwo`) | Mounted at `/data`, for the RDB snapshots |
+| Service `valkey` (ClusterIP, 6379) | Not exposed through the Gateway |
+| NetworkPolicy `valkey-allow-ape-tasks` | Ingress to `app=valkey` on 6379 only from `app=ape-tasks` in the same namespace. `agents-<env>` and every other workload are denied |
+| Secret `valkey-password` | Copy of the Secret Manager secret `ape-tasks-redis-password` (created in `toto-terra`), used as `requirepass`. `ape-tasks` reads the same secret from Secret Manager. The value is in this repo's Terraform state |
+| `REDIS_HOST` / `REDIS_PORT` | In the `ape-tasks-config` ConfigMap (not secret) |
+
+**Persistence and eviction.** `maxmemory 384mb` (under the 512Mi limit) with `allkeys-lru`: when full, the least recently used streams, i.e. old finished runs already archived in GCS (`events.json`), are evicted, so active runs keep writing. RDB snapshots (`save 60 1`), no AOF: the stream is a live buffer and GCS is the archive. Streams expire after 7 days (set by `ape-tasks`). One replica, no HA and no backups of the volume.
+
+**SSE timeout.** A `GCPBackendPolicy` on the `ape-tasks` Service sets `timeoutSec: 3600` (the load balancer default of 30s would cut every SSE response). It applies to all `ape-tasks` routes. The client reconnects with `Last-Event-ID` after an hour and resumes where it stopped.
+
+**Prerequisite.** The secret `ape-tasks-redis-password` and the `secretmanager.secretAccessor` grant for the Terraform service account must exist (`toto-terra`) before applying `workloads/`.
+
 ## 5. Secrets and configuration
 
-The `totoms` SDK reads its secrets from `projects/$GCP_PID/secrets/<name>` at startup, before it starts listening, with fixed names (`mongo-host`, `jwt-signing-key`, ...). Setting `GCP_PID` per namespace is what points `dev` to `<dev-project>` and `prod` to `<prod-project>`. The secrets never leave those projects, and nothing secret is stored in this repo or in Kubernetes.
+The `totoms` SDK reads its secrets from `projects/$GCP_PID/secrets/<name>` at startup, before it starts listening, with fixed names (`mongo-host`, `jwt-signing-key`, ...). Setting `GCP_PID` per namespace is what points `dev` to `<dev-project>` and `prod` to `<prod-project>`. The secrets never leave those projects, and nothing secret is stored in this repo or in Kubernetes, with one exception: the Valkey password (see section 4c).
 
 ## 6. Who runs Terraform
 
