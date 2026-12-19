@@ -26,6 +26,9 @@ resource "kubernetes_config_map_v1" "ape-tasks-config" {
     data = {
         HYPERSCALER = "gcp"
         GCP_PID = each.value
+        # Valkey (workloads/valkey.tf). The password is read from Secret Manager (ape-tasks-redis-password)
+        REDIS_HOST = kubernetes_service_v1.valkey-service[each.key].metadata[0].name
+        REDIS_PORT = "6379"
     }
 }
 
