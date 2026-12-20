@@ -109,3 +109,9 @@ The `totoms` SDK reads its secrets from `projects/$GCP_PID/secrets/<name>` at st
 ## 6. Who runs Terraform
 
 A GCP VM (`terra`) with Application Default Credentials from its service account, so no key file is involved. The VM needs the `cloud-platform` access scope; the actual permissions are restricted by IAM on that service account. The state and its lock live in the GCS bucket `toto-terra-gke-dr`. See [diagrams/terraform-layout.drawio.svg](diagrams/terraform-layout.drawio.svg) and [operations.md](operations.md).
+
+## ape-ui
+
+`ape-ui` (the front-end of `ape-tasks`, a Next.js app) is served on `/` of its own hostname: `ape.dev.dr.<domain>` (dev) and `ape.dr.<domain>` (prod). `cluster/ape-ui-hostname.tf` creates the DNS record, a dedicated managed certificate (`gke-ape-cert`, separate so the api certificate isn't replaced) and the certificate map entries, and outputs `ape_hostnames`. `workloads/ape-ui.tf` creates the Deployment, Service, HTTPRoute and a `HealthCheckPolicy` on `/api/health`. As for the other services, CI owns the image after creation.
+
+**First deploy order.** (1) Apply `cluster/` (the certificate can take a while to become active). (2) Wait for the app's CI to push its first image; its "Deploy to GKE" step fails, as expected. (3) Set `TF_VAR_ape_ui_image_tag` to the pushed tag and apply `workloads/`. (4) Re-run the failed CI job.
