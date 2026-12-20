@@ -42,3 +42,6 @@ export TF_VAR_agent_coder_image_tag='{"dev":"<version>","prod":"<version>"}'
 # Image tag of ape-tasks used when its Deployments are created
 # (dev: <version>-<sha> built from a feature/** branch, prod: <version> built from main)
 export TF_VAR_ape_tasks_image_tag='{"dev":"<version>-<sha>","prod":"<version>"}'
+
+# Image tag of ape-ui (<version>-<short sha>, as pushed by its CI) used when its Deployments are created
+export TF_VAR_ape_ui_image_tag='{"dev":"<version>-<sha>","prod":"<version>-<sha>"}'
