@@ -45,3 +45,6 @@ export TF_VAR_ape_tasks_image_tag='{"dev":"<version>-<sha>","prod":"<version>"}'
 
 # Image tag of ape-ui (<version>-<short sha>, as pushed by its CI) used when its Deployments are created
 export TF_VAR_ape_ui_image_tag='{"dev":"0.1.0-f8f3a97","prod":"0.1.0-cf76c23"}'
+
+# Image tag of ds-site (<version>-<short sha>, as pushed by deploy-ds-site.yml) used when its Deployments are created
+export TF_VAR_ds_site_image_tag='{"dev":"<version>-<sha>","prod":"<version>-<sha>"}'
